@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>BTC Microstructure Desk</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --card: #121722;
+      --border: #1e2636;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #10b981;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 20px 26px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .title { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+    .sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+    .controls { display: flex; gap: 12px; align-items: center; }
+    .btn, select {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 14px; font-size: 13px; cursor: pointer;
+    }
+    .btn:hover, .range-btn:hover { border-color: var(--blue); }
+    .range-btn {
+      background: var(--bg); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    }
+    .range-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 18px; overflow-x: auto; }
+    .tab {
+      padding: 10px 16px; font-size: 13.5px; font-weight: 600; color: var(--muted);
+      cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap;
+    }
+    .tab.active { color: var(--text); border-color: var(--blue); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 14px; }
+    .kpis-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
+    .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .kpi-val { font-size: 21px; font-weight: 700; }
+    .kpi-delta { font-size: 12px; margin-top: 5px; color: var(--muted); }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+    .chart-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+    .chart-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .chart-title { font-size: 14px; font-weight: 600; color: #dbeafe; }
+    .chart-box { width: 100%; height: 330px; }
+    .chart-box.tall { height: 420px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+    th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid var(--border); }
+    th:first-child, td:first-child { text-align: left; font-weight: 600; }
+    th { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <div class="title">BTC Microstructure Desk</div>
+      <div class="sub" id="updated-at">Connecting to live market feeds...</div>
+    </div>
+    <div class="controls">
+      <button class="btn" onclick="refreshAll()">Refresh</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab active" onclick="switchTab('overview', this)">Overview & Regime</div>
+    <div class="tab" onclick="switchTab('regime', this)">Market Regime & Flows</div>
+    <div class="tab" onclick="switchTab('gex', this)">Options & Gamma Flip</div>
+    <div class="tab" onclick="switchTab('volbasis', this)">Vol, Skew & Basis</div>
+    <div class="tab" onclick="switchTab('usflow', this)">US Flow & CVD</div>
+  </div>
+
+  <!-- TAB 0: OVERVIEW -->
+  <div id="tab-overview" class="panel active">
+    <div class="grid-2">
+      <div class="chart-card">
+        <div class="chart-title">Composite BTC Regime Score (-100 to +100)</div>
+        <div id="chart-gauge" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-title">Weighted Signal Contributions</div>
+        <div id="chart-score-bars" class="chart-box"></div>
+      </div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Methodology Notes</div>
+      <div class="sub" style="line-height:1.65;">
+        The Regime Score synthesizes five transparent quantitative signals: FX-adjusted Coinbase Premium (25 pts), 24h Spot vs. Perp CVD alignment (25 pts), Spot distance from Black-76 Gamma Flip (20 pts), OI-weighted 8h Funding regime (15 pts), and 30-day USD stablecoin supply change (15 pts). Scores above +35 indicate spot-led strength; scores below -35 signal fragile, risk-off positioning.
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 1: MARKET REGIME & FLOWS -->
+  <div id="tab-regime" class="panel">
+    <div class="kpis" id="regime-kpis"></div>
+    <div class="grid-2">
+      <div class="chart-card"><div class="chart-title">Normalized OI Share by Venue (One-Sided BTC)</div><div id="chart-oi-pie" class="chart-box"></div></div>
+      <div class="chart-card"><div class="chart-title">8h Normalized Funding Rate by Venue (%)</div><div id="chart-funding" class="chart-box"></div></div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-head">
+        <div class="chart-title">USD-Pegged Stablecoin Market Cap (DefiLlama)</div>
+        <div style="display:flex; gap:6px;">
+          <button class="range-btn active" onclick="setStableRange('30D', this)">30D</button>
+          <button class="range-btn" onclick="setStableRange('90D', this)">90D</button>
+          <button class="range-btn" onclick="setStableRange('1Y', this)">1Y</button>
+          <button class="range-btn" onclick="setStableRange('ALL', this)">ALL</button>
+        </div>
+      </div>
+      <div id="chart-stables" class="chart-box"></div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Cross-Exchange Perpetual Futures Breakdown</div>
+      <div id="venue-table"></div>
+    </div>
+  </div>
+
+  <!-- TAB 2: OPTIONS & GAMMA FLIP -->
+  <div id="tab-gex" class="panel">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <div class="sub">Deribit Options  •  Black-76 (r=0)  •  Per-contract forward price  •  4h expiry floor</div>
+      <select id="exp-select" onchange="loadGex(this.value)"><option value="ALL">ALL EXPIRIES</option></select>
+    </div>
+    <div class="kpis" id="gex-kpis-1"></div>
+    <div class="kpis" id="gex-kpis-2"></div>
+    <div class="chart-card"><div class="chart-title">Strike-wise Net GEX ($M per 1% Move) — With Spot & Gamma Flip</div><div id="chart-gex" class="chart-box tall"></div></div>
+    <div class="chart-card"><div class="chart-title">Logged History: Spot vs. Gamma Flip (gex_history.csv)</div><div id="chart-gex-hist" class="chart-box"></div></div>
+  </div>
+
+  <!-- TAB 3: VOL, SKEW & BASIS -->
+  <div id="tab-volbasis" class="panel">
+    <div class="kpis-5" id="vol-kpis"></div>
+    <div class="grid-2">
+      <div class="chart-card"><div class="chart-title">Interpolated ATM IV Term Structure vs. Realized Vol (%)</div><div id="chart-term" class="chart-box"></div></div>
+      <div class="chart-card"><div class="chart-title">25-Delta Skew (C−P) & Butterfly (BF) by Expiry (%)</div><div id="chart-skew" class="chart-box"></div></div>
+    </div>
+    <div class="chart-card"><div class="chart-title">Annualized Fixed-Maturity Futures Basis (Deribit, %)</div><div id="chart-basis" class="chart-box"></div></div>
+  </div>
+
+  <!-- TAB 4: US FLOW & CVD -->
+  <div id="tab-usflow" class="panel">
+    <div class="kpis" id="usflow-kpis"></div>
+    <div class="chart-card"><div class="chart-title">Hourly Coinbase Premium: Kraken 1h FX-Adjusted vs. Raw (%)</div><div id="chart-prem" class="chart-box"></div></div>
+    <div class="grid-2">
+      <div class="chart-card"><div class="chart-title">Spot vs. Perp Cumulative Volume Delta (1h Taker Flow)</div><div id="chart-cvd" class="chart-box"></div></div>
+      <div class="chart-card"><div class="chart-title">FX-Adjusted Premium Distribution (240h)</div><div id="chart-hist" class="chart-box"></div></div>
+    </div>
+  </div>
+
+  <script>
+    const charts = {};
+    let stableRange = '30D';
+    const TT = {
+      backgroundColor: '#151c2c',
+      borderColor: '#334155',
+      borderWidth: 1,
+      padding: [10, 14],
+      textStyle: { color: '#f8fafc', fontSize: 13 },
+      axisPointer: { type: 'line', lineStyle: { color: '#64748b', type: 'dashed', width: 1.2 } }
+    };
+
+    function getChart(id) {
+      if (!charts[id]) charts[id] = echarts.init(document.getElementById(id));
+      return charts[id];
+    }
+
+    function fmtK(v) {
+      if (Math.abs(v) >= 1000) return (v / 1000).toFixed(0) + 'k';
+      return v.toFixed(0);
+    }
+
+    window.addEventListener('resize', () => Object.values(charts).forEach(c => c.resize()));
+
+    function switchTab(name, el) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('tab-' + name).classList.add('active');
+      setTimeout(() => Object.values(charts).forEach(c => c.resize()), 60);
+    }
+
+    function kpiHtml(label, val, delta = '', cls = '') {
+      return `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-val ${cls}">${val}</div><div class="kpi-delta">${delta}</div></div>`;
+    }
+
+    function setStableRange(r, btn) {
+      stableRange = r;
+      document.querySelectorAll('.range-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      loadRegime();
+    }
+
+    async function loadOverview() {
+      const d = await (await fetch('/api/overview?include_okx=true')).json();
+      const sColor = d.total_score >= 35 ? '#10b981' : (d.total_score <= -35 ? '#ef4444' : '#f59e0b');
+
+      getChart('chart-gauge').setOption({
+        series: [{
+          type: 'gauge', min: -100, max: 100, startAngle: 200, endAngle: -20,
+          progress: { show: true, width: 16, itemStyle: { color: sColor } },
+          axisLine: { lineStyle: { width: 16, color: [[1, '#1e2636']] } },
+          pointer: { show: true, length: '60%', width: 4, itemStyle: { color: '#f8fafc' } },
+          axisTick: { show: false }, splitLine: { length: 10, lineStyle: { color: '#475569' } },
+          axisLabel: { color: '#94a3b8', distance: 22 },
+          detail: { valueAnimation: true, fontSize: 32, fontWeight: 700, color: sColor, offsetCenter: [0, '40%'], formatter: v => (v > 0 ? '+' : '') + v },
+          title: { offsetCenter: [0, '68%'], fontSize: 14, color: '#e2e8f0' },
+          data: [{ value: d.total_score, name: d.verdict }]
+        }]
+      });
+
+      getChart('chart-score-bars').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>Contribution: <b>${p[0].value > 0 ? '+' : ''}${p[0].value} pts</b>` },
+        grid: { left: 175, right: 32, top: 20, bottom: 28 },
+        xAxis: { type: 'value', min: -25, max: 25, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        yAxis: { type: 'category', data: d.components.map(c => c.name), axisLabel: { color: '#e2e8f0', fontSize: 12 } },
+        series: [{
+          type: 'bar', barWidth: '55%',
+          data: d.components.map(c => ({ value: c.score, itemStyle: { color: c.score >= 0 ? '#10b981' : '#ef4444', borderRadius: 4 } }))
+        }]
+      });
+    }
+
+    async function loadRegime() {
+      const d = await (await fetch(`/api/regime?include_okx=true&stable_range=${stableRange}`)).json();
+      document.getElementById('updated-at').innerText = `Updated: ${d.updated_at}  •  Institutional BTC Microstructure Desk`;
+
+      document.getElementById('regime-kpis').innerHTML =
+        kpiHtml('BTC Price (OI-Wtd Perp)', `$${d.avg_price.toLocaleString()}`) +
+        kpiHtml(`Combined OI (${d.venues.length} Venues)`, `${d.total_oi_btc.toLocaleString()} BTC`, `$${d.total_oi_usd_b.toFixed(2)}B notional`) +
+        kpiHtml('OI-Wtd Funding (8h)', `${d.wtd_funding_8h.toFixed(4)}%`, `${d.wtd_funding_apr >= 0 ? '+' : ''}${d.wtd_funding_apr.toFixed(1)}% APR | Spread ${d.spread_8h.toFixed(4)}%`, d.wtd_funding_8h >= 0 ? 'pos' : 'neg') +
+        kpiHtml('USD Stablecoin MCap', `$${d.stable_meta.mcap_b.toFixed(2)}B`, `${d.stable_meta.chg_7d > 0 ? '+' : ''}${d.stable_meta.chg_7d}% (7d) | ${d.stable_meta.chg_30d > 0 ? '+' : ''}${d.stable_meta.chg_30d}% (30d)`);
+
+      getChart('chart-oi-pie').setOption({
+        tooltip: { ...TT, trigger: 'item', formatter: p => `<b>${p.name}</b><br/>${p.marker} OI: <b>${p.value.toLocaleString()} BTC</b> (${p.percent}%)` },
+        color: ['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6'],
+        series: [{ type: 'pie', radius: ['42%', '68%'], label: { color: '#e2e8f0', fontSize: 12.5, formatter: '{b}: {d}%' }, data: d.venues.map(v => ({ name: v.exchange, value: Math.round(v.oi_btc) })) }]
+      });
+
+      getChart('chart-funding').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>${p[0].marker} 8h Rate: <b>${p[0].value.toFixed(4)}%</b>` },
+        grid: { left: 56, right: 20, top: 24, bottom: 30 },
+        xAxis: { type: 'category', data: d.venues.map(v => v.exchange), axisLabel: { color: '#cbd5e1' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [{
+          type: 'bar', barWidth: '48%',
+          data: d.venues.map(v => ({ value: v.funding_8h, itemStyle: { color: v.funding_8h >= 0 ? '#10b981' : '#ef4444', borderRadius: [6, 6, 0, 0] } })),
+          markLine: { silent: true, lineStyle: { color: '#eab308', type: 'dashed' }, data: [{ yAxis: d.wtd_funding_8h }] }
+        }]
+      });
+
+      getChart('chart-stables').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].axisValue}</b><br/>${p[0].marker} MCap: <b>$${p[0].value.toFixed(2)}B</b>` },
+        grid: { left: 60, right: 24, top: 20, bottom: 30 },
+        xAxis: { type: 'category', data: d.stables_hist.map(x => x.date), axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: '${value}B' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [{
+          type: 'line', smooth: true, showSymbol: false, lineStyle: { width: 2.4, color: '#3b82f6' },
+          areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(59,130,246,0.32)' }, { offset: 1, color: 'rgba(59,130,246,0.02)' }]) },
+          data: d.stables_hist.map(x => x.mcap_b)
+        }]
+      });
+
+      document.getElementById('venue-table').innerHTML = `<table><thead><tr><th>Venue</th><th>Price ($)</th><th>OI (BTC)</th><th>OI ($B)</th><th>OI Share</th><th>Funding 8h</th><th>APR</th></tr></thead><tbody>` +
+        d.venues.map(v => `<tr><td>${v.exchange}</td><td>$${v.price.toLocaleString()}</td><td>${Math.round(v.oi_btc).toLocaleString()}</td><td>$${v.oi_usd_b.toFixed(2)}B</td><td>${v.oi_share.toFixed(1)}%</td><td class="${v.funding_8h >= 0 ? 'pos' : 'neg'}">${v.funding_8h.toFixed(4)}%</td><td>${v.funding_apr >= 0 ? '+' : ''}${v.funding_apr.toFixed(1)}%</td></tr>`).join('') +
+        `</tbody></table>`;
+    }
+
+    async function loadGex(expiry = 'ALL') {
+      const d = await (await fetch(`/api/gex?expiry=${expiry}`)).json();
+      const sel = document.getElementById('exp-select');
+      if (sel.options.length === 1) {
+        d.expiries.forEach(e => { const o = document.createElement('option'); o.value = e; o.text = e; sel.appendChild(o); });
+      }
+
+      document.getElementById('gex-kpis-1').innerHTML =
+        kpiHtml('Deribit Forward Ref', `$${d.spot.toLocaleString()}`) +
+        kpiHtml('Gamma Flip (Black-76)', d.gamma_flip ? `$${d.gamma_flip.toLocaleString()}` : 'Out of ±30%', d.flip_dist_pct !== null ? `${d.flip_dist_pct > 0 ? '+' : ''}${d.flip_dist_pct}% vs flip` : '') +
+        kpiHtml('Max Pain Strike', `$${d.max_pain.toLocaleString()}`) +
+        kpiHtml('Net GEX ($M / 1%)', `${d.net_gex > 0 ? '+' : ''}${d.net_gex.toFixed(2)}M`, d.net_gex >= 0 ? 'Positive Gamma' : 'Negative Gamma', d.net_gex >= 0 ? 'pos' : 'neg');
+
+      document.getElementById('gex-kpis-2').innerHTML =
+        kpiHtml('P1 (Top +GEX Peak)', `$${d.p1.toLocaleString()}`, '', 'pos') +
+        kpiHtml('N1 (Top -GEX Peak)', `$${d.n1.toLocaleString()}`, '', 'neg') +
+        kpiHtml('Net Vanna ($M / +1% IV)', `${d.net_vex > 0 ? '+' : ''}${d.net_vex.toFixed(2)}M`) +
+        kpiHtml('Net Charm ($M / day)', `${d.net_cex > 0 ? '+' : ''}${d.net_cex.toFixed(2)}M`);
+
+      const nearest = target => d.strikes.reduce((prev, curr) => Math.abs(curr - target) < Math.abs(prev - target) ? curr : prev);
+      const mLines = [{ xAxis: String(nearest(d.spot)), name: 'Spot', lineStyle: { color: '#ffffff', width: 1.5, type: 'solid' }, label: { formatter: `Spot $${(d.spot/1000).toFixed(1)}k`, color: '#fff' } }];
+      if (d.gamma_flip) mLines.push({ xAxis: String(nearest(d.gamma_flip)), name: 'Flip', lineStyle: { color: '#eab308', width: 1.5, type: 'dashed' }, label: { formatter: `Flip $${(d.gamma_flip/1000).toFixed(1)}k`, color: '#eab308' } });
+
+      getChart('chart-gex').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>Strike: $${Number(p[0].axisValue).toLocaleString()}</b><br/>${p[0].marker} Net GEX: <b>${p[0].value > 0 ? '+' : ''}$${p[0].value.toFixed(2)}M / 1%</b>` },
+        grid: { left: 60, right: 24, top: 36, bottom: 34 },
+        xAxis: { type: 'category', data: d.strikes.map(String), axisLabel: { color: '#94a3b8', formatter: v => '$' + (Number(v) / 1000).toFixed(0) + 'k' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '${value}M' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [{
+          type: 'bar',
+          data: d.gex_vals.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#10b981' : '#ef4444', borderRadius: v >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3] } })),
+          markLine: { symbol: 'none', data: mLines }
+        }]
+      });
+
+      const h = d.history || [];
+      getChart('chart-gex-hist').setOption({
+        tooltip: { ...TT, trigger: 'axis' },
+        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+        grid: { left: 64, right: 24, top: 32, bottom: 34 },
+        xAxis: { type: 'category', data: h.map(r => r.timestamp_utc.replace(' UTC', '')), axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: v => '$' + (v / 1000).toFixed(1) + 'k' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [
+          { name: 'Spot', type: 'line', showSymbol: true, lineStyle: { color: '#3b82f6', width: 2 }, data: h.map(r => r.spot) },
+          { name: 'Gamma Flip', type: 'line', showSymbol: true, lineStyle: { color: '#eab308', width: 2, type: 'dashed' }, data: h.map(r => r.gamma_flip) }
+        ]
+      });
+    }
+
+    async function loadVolBasis() {
+      const d = await (await fetch('/api/volbasis')).json();
+      document.getElementById('vol-kpis').innerHTML =
+        kpiHtml('Front ATM IV', d.front_iv !== null ? `${d.front_iv.toFixed(2)}%` : 'N/A', 'k = ln(K/F) = 0') +
+        kpiHtml('Realized Vol (HV)', d.rv_latest !== null ? `${d.rv_latest.toFixed(2)}%` : 'N/A', 'Deribit HV') +
+        kpiHtml('VRP (IV − RV)', d.vrp !== null ? `${d.vrp > 0 ? '+' : ''}${d.vrp.toFixed(2)}%` : 'N/A', d.vrp > 0 ? 'Options rich' : 'Options cheap') +
+        kpiHtml('25D Skew (RR)', d.front_skew !== null ? `${d.front_skew > 0 ? '+' : ''}${d.front_skew.toFixed(2)}%` : 'N/A', d.front_skew < 0 ? 'Put bid' : 'Call bid', d.front_skew >= 0 ? 'pos' : 'neg') +
+        kpiHtml('25D Butterfly', d.front_bf !== null ? `${d.front_bf > 0 ? '+' : ''}${d.front_bf.toFixed(2)}%` : 'N/A', 'Tail convexity');
+
+      getChart('chart-term').setOption({
+        tooltip: { ...TT, trigger: 'axis' },
+        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+        grid: { left: 54, right: 20, top: 32, bottom: 32 },
+        xAxis: { type: 'category', data: d.term.map(x => x.expiry), axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [{
+          name: 'ATM IV (Interp)', type: 'line', smooth: true, lineStyle: { width: 2.5, color: '#8b5cf6' }, data: d.term.map(x => x.atm_iv),
+          markLine: d.rv_latest ? { silent: true, lineStyle: { color: '#f59e0b', type: 'dashed' }, data: [{ yAxis: d.rv_latest, name: 'RV' }], label: { formatter: `RV ${d.rv_latest}%`, color: '#f59e0b' } } : undefined
+        }]
+      });
+
+      getChart('chart-skew').setOption({
+        tooltip: {
+          ...TT, trigger: 'axis',
+          formatter: ps => `<b>${ps[0].name}</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${p.value !== null ? (p.value > 0 ? '+' : '') + p.value + '%' : 'N/A'}</b>`).join('<br/>')
+        },
+        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+        grid: { left: 54, right: 20, top: 32, bottom: 32 },
+        xAxis: { type: 'category', data: d.term.map(x => x.expiry), axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [
+          {
+            name: '25D Skew (RR)', type: 'bar', barWidth: '48%',
+            data: d.term.map(x => ({ value: x.skew_25d, itemStyle: { color: (x.skew_25d ?? 0) >= 0 ? '#10b981' : '#ef4444', borderRadius: 4 } }))
+          },
+          {
+            name: '25D Butterfly', type: 'line', smooth: true, lineStyle: { width: 2.2, color: '#3b82f6' }, data: d.term.map(x => x.bf_25d)
+          }
+        ]
+      });
+
+      getChart('chart-basis').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>Ann. Basis: <b>${p[0].value > 0 ? '+' : ''}${p[0].value}%</b>` },
+        grid: { left: 54, right: 20, top: 24, bottom: 32 },
+        xAxis: { type: 'category', data: d.basis.map(x => x.contract), axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [{
+          type: 'bar', barWidth: '48%',
+          data: d.basis.map(x => ({ value: x.ann_basis_pct, itemStyle: { color: x.ann_basis_pct >= 0 ? '#3b82f6' : '#ef4444', borderRadius: [5, 5, 0, 0] } }))
+        }]
+      });
+    }
+
+    async function loadUsFlow() {
+      const d = await (await fetch('/api/usflow')).json();
+      document.getElementById('usflow-kpis').innerHTML =
+        kpiHtml('FX-Adj Coinbase Prem', `${d.latest_fx > 0 ? '+' : ''}${d.latest_fx.toFixed(4)}%`, `Raw: ${d.latest_raw.toFixed(4)}% | USDT: ${d.usdt_usd}`, d.latest_fx >= 0 ? 'pos' : 'neg') +
+        kpiHtml('Z-Score (240h)', `${d.z_score > 0 ? '+' : ''}${d.z_score.toFixed(2)}`, `${d.pct_rank.toFixed(1)}th percentile`) +
+        kpiHtml('Kraken BTC-USD Prem', `${d.kraken_prem > 0 ? '+' : ''}${d.kraken_prem.toFixed(4)}%`, `Kraken $${d.kraken_btc.toLocaleString()}`, d.kraken_prem >= 0 ? 'pos' : 'neg') +
+        kpiHtml(`${d.streak_dir} Streak`, `${d.streak_hrs} hrs`, `US ${d.us_avg > 0 ? '+' : ''}${d.us_avg.toFixed(3)}% | Asia/EU ${d.non_us_avg > 0 ? '+' : ''}${d.non_us_avg.toFixed(3)}%`);
+
+      getChart('chart-prem').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: ps => `<b>${ps[0].axisValue} UTC</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${p.value > 0 ? '+' : ''}${p.value.toFixed(4)}%</b>`).join('<br/>') },
+        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+        grid: { left: 60, right: 24, top: 32, bottom: 32 },
+        xAxis: { type: 'category', data: d.dates, axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [
+          { name: 'FX-Adj Prem', type: 'bar', data: d.fx_prem.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#10b981' : '#ef4444' } })) },
+          { name: 'Raw Prem', type: 'line', showSymbol: false, lineStyle: { color: 'rgba(226,232,240,0.65)', width: 1.4 }, data: d.raw_prem }
+        ]
+      });
+
+      getChart('chart-cvd').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: ps => `<b>${ps[0].axisValue} UTC</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${p.value.toLocaleString()} BTC</b>`).join('<br/>') },
+        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+        grid: { left: 56, right: 20, top: 32, bottom: 32 },
+        xAxis: { type: 'category', data: d.dates, axisLabel: { color: '#94a3b8' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: fmtK }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [
+          { name: 'Spot CVD', type: 'line', showSymbol: false, lineStyle: { color: '#10b981', width: 2.3 }, data: d.spot_cvd },
+          { name: 'Perp CVD', type: 'line', showSymbol: false, lineStyle: { color: '#f59e0b', width: 2.3 }, data: d.perp_cvd }
+        ]
+      });
+
+      getChart('chart-hist').setOption({
+        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>Hours: <b>${p[0].value}</b>` },
+        grid: { left: 48, right: 18, top: 24, bottom: 48 },
+        xAxis: { type: 'category', data: d.hist_bins, axisLabel: { color: '#94a3b8', rotate: 45, fontSize: 10.5 } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [{ type: 'bar', data: d.hist_counts, itemStyle: { color: '#3b82f6', borderRadius: [3, 3, 0, 0] } }]
+      });
+    }
+
+    function refreshAll() {
+      loadOverview();
+      loadRegime();
+      loadGex(document.getElementById('exp-select').value);
+      loadVolBasis();
+      loadUsFlow();
+    }
+    refreshAll();
+    setInterval(() => { loadOverview(); loadRegime(); }, 60000);
+  </script>
+</body>
+</html>
