@@ -31,3 +31,17 @@ python backtest.py data/regime_log.csv
 - **Modular & Fault-Isolated:** `liquidity_depth.py`, `liquidations_live.py`, `logger.py`, and `backtest.py` run independently so a single API failure does not crash the dashboard.
 - **L2 Book Truncation Awareness:** Venues are flagged with `truncated: true` and `book_reach_pct` when API depth limits do not reach the band edge (e.g., Bybit Perp `limit=500` may truncate `±0.5%`–`±2.0%`).
 - **Backtest Protections:** `backtest.py` enforces strict UTC sorting, drops `is_stale=True` or partial-venue rows, prevents look-ahead bias via `shift(-horizon)`, and deducts round-trip taker fees and slippage.
+## Baseline 90-Day Audit Backtest (`historical_backtest.py`)
+Tested on Binance 1h Spot, Perp, and Funding data (`2026-09-20` to `2026-12-18`, 2,137 bars) with strict `shift(1)` no-lookahead execution and `7.0 bps` fee + slippage per unit turnover.
+
+| Metric | Value |
+|---|---|
+| Strategy Net Return | -25.73% |
+| Buy & Hold Return | -44.98% |
+| Strategy Max Drawdown | -38.86% |
+| Annualized Sharpe | -3.06 |
+| Time in Market | 45.3% |
+| Bar Win Rate | 48.61% |
+| Position Changes | 224 |
+
+**Audit Finding:** The baseline Spot-vs-Perp CVD + funding filter reduced drawdown vs. Buy & Hold by ~19.25 percentage points during a steep selloff, but raw 1h signal flips generated heavy turnover (~15.7%+ minimum fee/slippage drag), leaving the standalone strategy negative. Not tuned/curve-fitted; logged as an honest baseline.
