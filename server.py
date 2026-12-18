@@ -438,6 +438,9 @@ def _build_us_flow():
     bs_df["spot_cvd"] = (2 * bs_df["stb"] - bs_df["sv"]).cumsum()
 
     bp_raw = s.get("https://fapi.binance.com/fapi/v1/klines", params={"symbol": "BTCUSDT", "interval": "1h", "limit": 240}, timeout=HTTP_TIMEOUT).json()
+    if not isinstance(bp_raw, list) or len(bp_raw) == 0:
+        raise RuntimeError(f"Binance perp klines error: {str(bp_raw)[:120]}")
+    
     bp_df = pd.DataFrame([{"Date": pd.to_datetime(int(k[0]), unit="ms", utc=True), "pv": float(k[5]), "ptb": float(k[9])} for k in bp_raw])
     bp_df["perp_cvd"] = (2 * bp_df["ptb"] - bp_df["pv"]).cumsum()
 
