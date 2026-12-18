@@ -48,6 +48,10 @@
       line-height: 1.45;
     }
     .error-banner.show { display: block; }
+    .warn-pill {
+      display: inline-block; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.5);
+      color: #fcd34d; border-radius: 6px; padding: 1px 6px; font-size: 11px; margin-left: 6px;
+    }
     .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 14px; }
     .kpis-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
     .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
@@ -94,6 +98,7 @@
     <div class="tab" onclick="switchTab('gex', this)">Options & Gamma Flip</div>
     <div class="tab" onclick="switchTab('volbasis', this)">Vol, Skew & Basis</div>
     <div class="tab" onclick="switchTab('usflow', this)">US Flow & CVD</div>
+    <div class="tab" onclick="switchTab('liquidity', this)">Liquidity & Liquidations</div>
   </div>
 
   <!-- TAB 0: OVERVIEW -->
@@ -178,9 +183,42 @@
     </div>
   </div>
 
+  <!-- TAB 5: LIQUIDITY & LIQUIDATIONS (VERIFIED API ONLY) -->
+  <div id="tab-liquidity" class="panel">
+    <div id="err-liquidity" class="error-banner"></div>
+    <div class="kpis" id="liq-kpis"></div>
+    <div class="grid-2">
+      <div class="chart-card">
+        <div class="chart-head">
+          <div class="chart-title">L2 Order Book Depth: Bid vs. Ask ($M)</div>
+          <div style="display:flex; gap:6px;">
+            <button class="range-btn depth-btn" onclick="setDepthBand('0.5%', this)">±0.5%</button>
+            <button class="range-btn depth-btn active" onclick="setDepthBand('1.0%', this)">±1.0%</button>
+            <button class="range-btn depth-btn" onclick="setDepthBand('2.0%', this)">±2.0%</button>
+          </div>
+        </div>
+        <div id="chart-depth" class="chart-box"></div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-title">Real Executed Forced Liquidations (Long vs. Short, $)</div>
+        <div id="chart-liq-bars" class="chart-box"></div>
+      </div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Per-Venue L2 Order Book Depth & Spread (No Heatmap Assumptions)</div>
+      <div id="depth-table" class="table-wrap"></div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Recent Confirmed Forced Liquidation Prints (Binance WebSocket Log)</div>
+      <div id="liq-table" class="table-wrap"></div>
+    </div>
+  </div>
+
   <script>
     const charts = {};
     let stableRange = '30D';
+    let depthBand = '1.0%';
+    let lastDepthData = null;
     let isRefreshing = false;
 
     const TT = {
@@ -197,6 +235,7 @@
     const fmtSigned = (v, d = 2, prefix = '', suffix = '') => isNum(v) ? `${v > 0 ? '+' : ''}${prefix}${v.toFixed(d)}${suffix}` : 'N/A';
     const fmtInt = (v, prefix = '', suffix = '') => isNum(v) ? `${prefix}${Math.round(v).toLocaleString()}${suffix}` : 'N/A';
     const fmtPrice = v => isNum(v) ? `$${v.toLocaleString()}` : 'N/A';
+    const fmtUsdM = v => isNum(v) ? `$${(v / 1e6).toFixed(2)}M` : 'N/A';
 
     function fmtK(v) {
       if (!isNum(v)) return '';
@@ -212,7 +251,7 @@
       const el = document.getElementById('err-' + tabKey);
       if (!el) return;
       if (msg) {
-        el.innerHTML = `<strong>Feed error:</strong> ${escapeHtml(msg)} — Click <b>Refresh</b> to retry.`;
+        el.innerHTML = `<strong>Feed notice:</strong> ${escapeHtml(msg)}`;
         el.classList.add('show');
       } else {
         el.textContent = '';
@@ -260,15 +299,26 @@
 
     function setStableRange(r, btn) {
       stableRange = r;
-      document.querySelectorAll('.range-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('#tab-regime .range-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       loadRegime();
+    }
+
+    function setDepthBand(band, btn) {
+      depthBand = band;
+      document.querySelectorAll('.depth-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (lastDepthData) renderDepthCharts(lastDepthData);
     }
 
     async function loadOverview() {
       try {
         const d = await fetchJson('/api/overview?include_okx=true');
-        setTabError('overview', null);
+        if (d.is_partial && Array.isArray(d.errors) && d.errors.length) {
+          setTabError('overview', `Partial score (${d.errors.join(' | ')})`);
+        } else {
+          setTabError('overview', null);
+        }
 
         const score = isNum(d.total_score) ? d.total_score : 0;
         const comps = Array.isArray(d.components) ? d.components : [];
@@ -309,7 +359,11 @@
     async function loadRegime() {
       try {
         const d = await fetchJson(`/api/regime?include_okx=true&stable_range=${encodeURIComponent(stableRange)}`);
-        setTabError('regime', null);
+        if (Array.isArray(d.errors) && d.errors.length) {
+          setTabError('regime', `Partial venues: ${d.errors.join(' | ')}`);
+        } else {
+          setTabError('regime', null);
+        }
 
         const venues = Array.isArray(d.venues) ? d.venues : [];
         const stables = Array.isArray(d.stables_hist) ? d.stables_hist : [];
@@ -542,6 +596,90 @@
       }
     }
 
+    function renderDepthCharts(d) {
+      const venuesObj = d.venues || {};
+      const entries = Object.values(venuesObj);
+      const names = entries.map(v => v.venue);
+      const bids = entries.map(v => Number(((v.bands?.[depthBand]?.bid_usd || 0) / 1e6).toFixed(2)));
+      const asks = entries.map(v => Number(((v.bands?.[depthBand]?.ask_usd || 0) / 1e6).toFixed(2)));
+
+      getChart('chart-depth').setOption({
+        tooltip: { ...TT, trigger: 'axis' },
+        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+        grid: { left: 56, right: 20, top: 32, bottom: 32 },
+        xAxis: { type: 'category', data: names, axisLabel: { color: '#cbd5e1' } },
+        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '${value}M' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+        series: [
+          { name: `Bids (${depthBand})`, type: 'bar', data: bids, itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] } },
+          { name: `Asks (${depthBand})`, type: 'bar', data: asks, itemStyle: { color: '#ef4444', borderRadius: [4, 4, 0, 0] } }
+        ]
+      }, true);
+
+      document.getElementById('depth-table').innerHTML = `<table><thead><tr><th>Venue</th><th>Mid ($)</th><th>Spread (bps)</th><th>Reach (Bid/Ask)</th><th>Bid (${depthBand})</th><th>Ask (${depthBand})</th><th>Imbalance</th></tr></thead><tbody>` +
+        entries.map(v => {
+          const b = v.bands?.[depthBand] || {};
+          const reach = v.book_reach_pct ? `${v.book_reach_pct.bid}% / ${v.book_reach_pct.ask}%` : 'N/A';
+          const badge = b.truncated ? `<span class="warn-pill">Truncated</span>` : '';
+          return `<tr><td>${escapeHtml(v.venue)}${badge}</td><td>${fmtPrice(v.mid_price)}</td><td>${fmtNum(v.spread_bps, 3)}</td><td>${reach}</td><td class="pos">${fmtUsdM(b.bid_usd)}</td><td class="neg">${fmtUsdM(b.ask_usd)}</td><td class="${(b.imbalance_pct ?? 0) >= 0 ? 'pos' : 'neg'}">${fmtSigned(b.imbalance_pct, 2, '', '%')}</td></tr>`;
+        }).join('') +
+        `</tbody></table>`;
+    }
+
+    async function loadLiquidity() {
+      try {
+        const [d, l] = await Promise.all([
+          fetchJson('/api/depth'),
+          fetchJson('/api/liquidations?limit=40')
+        ]);
+        lastDepthData = d;
+
+        const errs = d.errors ? Object.entries(d.errors).map(([k, v]) => `${k}: ${v}`) : [];
+        if (errs.length) {
+          setTabError('liquidity', `Partial L2 feed (${errs.join(' | ')})`);
+        } else {
+          setTabError('liquidity', null);
+        }
+
+        const agg = d.aggregate_0_5pct || {};
+        document.getElementById('liq-kpis').innerHTML =
+          kpiHtml('L2 Imbalance (±0.5%)', fmtSigned(agg.imbalance_pct, 2, '', '%'), `Bid ${fmtUsdM(agg.bid_usd)} | Ask ${fmtUsdM(agg.ask_usd)}`, isNum(agg.imbalance_pct) && agg.imbalance_pct >= 0 ? 'pos' : 'neg') +
+          kpiHtml('Healthy Depth Venues', `${d.healthy_venues ?? 0} / ${d.total_venues ?? 3}`, d.is_partial ? 'Partial feed' : 'All venues OK') +
+          kpiHtml('24h Long Liquidations', fmtUsdM(l.long_usd_24h), `Total logged: ${fmtUsdM(l.long_usd_total)}`, 'neg') +
+          kpiHtml('24h Short Liquidations', fmtUsdM(l.short_usd_24h), `Total logged: ${fmtUsdM(l.short_usd_total)}`, 'pos');
+
+        renderDepthCharts(d);
+
+        getChart('chart-liq-bars').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: p => p && p[0] ? `<b>${p[0].name}</b><br/>Notional: <b>$${Number(p[0].value).toLocaleString()}</b>` : '' },
+          grid: { left: 72, right: 20, top: 24, bottom: 32 },
+          xAxis: { type: 'category', data: ['Long Liqs (24h)', 'Short Liqs (24h)', 'Long Liqs (All)', 'Short Liqs (All)'], axisLabel: { color: '#cbd5e1', fontSize: 11.5 } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: v => '$' + (v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v) }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{
+            type: 'bar', barWidth: '48%',
+            data: [
+              { value: l.long_usd_24h || 0, itemStyle: { color: '#ef4444', borderRadius: [5, 5, 0, 0] } },
+              { value: l.short_usd_24h || 0, itemStyle: { color: '#10b981', borderRadius: [5, 5, 0, 0] } },
+              { value: l.long_usd_total || 0, itemStyle: { color: 'rgba(239,68,68,0.65)', borderRadius: [5, 5, 0, 0] } },
+              { value: l.short_usd_total || 0, itemStyle: { color: 'rgba(16,185,129,0.65)', borderRadius: [5, 5, 0, 0] } }
+            ]
+          }]
+        }, true);
+
+        const recent = Array.isArray(l.recent) ? l.recent : [];
+        if (!l.log_exists) {
+          document.getElementById('liq-table').innerHTML = `<div class="sub" style="padding:10px 0;">No log file yet. Run <code>python liquidations_live.py</code> in a separate terminal to record real forced liquidations into <code>data/liquidations_live.csv</code>.</div>`;
+        } else if (recent.length === 0) {
+          document.getElementById('liq-table').innerHTML = `<div class="sub" style="padding:10px 0;">Logger connected — waiting for the first BTC forced liquidation print.</div>`;
+        } else {
+          document.getElementById('liq-table').innerHTML = `<table><thead><tr><th>Time (UTC)</th><th>Position</th><th>Exchange</th><th>Price ($)</th><th>Qty (BTC)</th><th>Notional ($)</th></tr></thead><tbody>` +
+            recent.map(r => `<tr><td>${escapeHtml(r.timestamp_utc)}</td><td class="${r.liquidated_position === 'LONG' ? 'neg' : 'pos'}">${escapeHtml(r.liquidated_position)}</td><td>${escapeHtml(r.exchange)}</td><td>${fmtPrice(r.price)}</td><td>${fmtNum(r.qty_btc, 4)}</td><td>$${Number(r.notional_usd || 0).toLocaleString()}</td></tr>`).join('') +
+            `</tbody></table>`;
+        }
+      } catch (e) {
+        setTabError('liquidity', e.message);
+      }
+    }
+
     async function refreshAll() {
       if (isRefreshing) return;
       isRefreshing = true;
@@ -554,7 +692,8 @@
           loadRegime(),
           loadGex(document.getElementById('exp-select').value),
           loadVolBasis(),
-          loadUsFlow()
+          loadUsFlow(),
+          loadLiquidity()
         ]);
       } finally {
         btn.disabled = false;
@@ -564,7 +703,7 @@
     }
 
     refreshAll();
-    setInterval(() => { loadOverview(); loadRegime(); }, 60000);
+    setInterval(() => { loadOverview(); loadRegime(); loadLiquidity(); }, 60000);
   </script>
 </body>
 </html>

@@ -11,12 +11,21 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from scipy.stats import norm
 
+try:
+    from liquidity_depth import get_liquidity_snapshot
+except Exception as _imp_err:
+    get_liquidity_snapshot = None
+    _DEPTH_IMPORT_ERR = str(_imp_err)
+else:
+    _DEPTH_IMPORT_ERR = None
+
 app = FastAPI(title="BTC Microstructure Desk")
 
 IST = timezone(timedelta(hours=5, minutes=30))
 HTTP_TIMEOUT = 10
 FOUR_HOUR_FLOOR = 4.0 / (365.0 * 24.0)
 GEX_LOG_FILE = "gex_history.csv"
+LIQ_LOG_FILE = os.path.join("data", "liquidations_live.csv")
 
 _cache: dict = {}
 
@@ -32,7 +41,7 @@ def _get_cached(key: str, ttl: int, fn):
 
 def _session() -> requests.Session:
     s = requests.Session()
-    s.headers.update({"User-Agent": "BTC-Microstructure-Desk/2.2"})
+    s.headers.update({"User-Agent": "BTC-Microstructure-Desk/2.3"})
     return s
 
 
@@ -324,14 +333,12 @@ def _build_vol_basis():
         if dte < 0.5:
             continue
 
-        # 1. Interpolated ATM IV at log-moneyness k = 0
         atm_grp = grp.groupby("log_m", as_index=False)["iv"].mean().sort_values("log_m")
         if atm_grp["log_m"].min() <= 0.0 <= atm_grp["log_m"].max():
             atm_iv = float(np.interp(0.0, atm_grp["log_m"].to_numpy(), atm_grp["iv"].to_numpy())) * 100.0
         else:
             atm_iv = float(atm_grp.loc[atm_grp["log_m"].abs().idxmin(), "iv"]) * 100.0
 
-        # 2. Interpolated 25D Call (+0.25) and Put (-0.25) IV
         calls = grp[grp["type"] == "C"].sort_values("delta")
         puts = grp[grp["type"] == "P"].sort_values("delta")
 
@@ -363,7 +370,6 @@ def _build_vol_basis():
     front_iv = term_rows[0]["atm_iv"] if term_rows else None
     vrp = round(front_iv - rv_latest, 2) if (front_iv is not None and rv_latest is not None) else None
 
-    # Fixed-maturity Annualized Futures Basis (Deribit)
     basis_rows = []
     try:
         idx_price = float(
@@ -434,13 +440,15 @@ def _build_us_flow():
     cb_df = cb_df[["Date", "cb"]].astype({"cb": float})
 
     bs_raw = s.get("https://api.binance.com/api/v3/klines", params={"symbol": "BTCUSDT", "interval": "1h", "limit": 240}, timeout=HTTP_TIMEOUT).json()
+    if not isinstance(bs_raw, list) or len(bs_raw) == 0:
+        raise RuntimeError(f"Binance spot klines error: {str(bs_raw)[:120]}")
     bs_df = pd.DataFrame([{"Date": pd.to_datetime(int(k[0]), unit="ms", utc=True), "bs": float(k[4]), "sv": float(k[5]), "stb": float(k[9])} for k in bs_raw])
     bs_df["spot_cvd"] = (2 * bs_df["stb"] - bs_df["sv"]).cumsum()
 
     bp_raw = s.get("https://fapi.binance.com/fapi/v1/klines", params={"symbol": "BTCUSDT", "interval": "1h", "limit": 240}, timeout=HTTP_TIMEOUT).json()
     if not isinstance(bp_raw, list) or len(bp_raw) == 0:
         raise RuntimeError(f"Binance perp klines error: {str(bp_raw)[:120]}")
-    
+
     bp_df = pd.DataFrame([{"Date": pd.to_datetime(int(k[0]), unit="ms", utc=True), "pv": float(k[5]), "ptb": float(k[9])} for k in bp_raw])
     bp_df["perp_cvd"] = (2 * bp_df["ptb"] - bp_df["pv"]).cumsum()
 
@@ -494,41 +502,61 @@ def _build_us_flow():
 
 # ---------- 5. Composite Institutional Regime Score (-100 to +100) ----------
 def _build_overview(include_okx: bool = True):
-    reg = _get_cached(f"regime_{include_okx}_30D", 45, lambda: _build_regime(include_okx, "30D"))
-    gex = _get_cached("gex_ALL", 180, lambda: _build_gex("ALL"))
-    usf = _get_cached("usflow", 120, _build_us_flow)
+    errors = []
+    reg = gex = usf = None
 
-    cb_score = float(np.clip(usf["z_score"] * 12.5, -25, 25))
+    try:
+        reg = _get_cached(f"regime_{include_okx}_30D", 45, lambda: _build_regime(include_okx, "30D"))
+    except Exception as e:
+        errors.append(f"Regime: {e}")
 
-    spot_chg = usf["spot_cvd"][-1] - usf["spot_cvd"][max(0, len(usf["spot_cvd"]) - 25)]
-    perp_chg = usf["perp_cvd"][-1] - usf["perp_cvd"][max(0, len(usf["perp_cvd"]) - 25)]
-    if spot_chg > 0 and spot_chg >= perp_chg:
-        cvd_score = 25.0
-    elif spot_chg > 0:
-        cvd_score = 12.0
-    elif spot_chg < 0 and perp_chg > 0:
-        cvd_score = -22.0
+    try:
+        gex = _get_cached("gex_ALL", 180, lambda: _build_gex("ALL"))
+    except Exception as e:
+        errors.append(f"GEX: {e}")
+
+    try:
+        usf = _get_cached("usflow", 120, _build_us_flow)
+    except Exception as e:
+        errors.append(f"USFlow: {e}")
+
+    cb_score = float(np.clip(usf["z_score"] * 12.5, -25, 25)) if usf else 0.0
+
+    if usf and len(usf["spot_cvd"]) > 1:
+        spot_chg = usf["spot_cvd"][-1] - usf["spot_cvd"][max(0, len(usf["spot_cvd"]) - 25)]
+        perp_chg = usf["perp_cvd"][-1] - usf["perp_cvd"][max(0, len(usf["perp_cvd"]) - 25)]
+        if spot_chg > 0 and spot_chg >= perp_chg:
+            cvd_score = 25.0
+        elif spot_chg > 0:
+            cvd_score = 12.0
+        elif spot_chg < 0 and perp_chg > 0:
+            cvd_score = -22.0
+        else:
+            cvd_score = -15.0
     else:
-        cvd_score = -15.0
+        cvd_score = 0.0
 
-    if gex["flip_dist_pct"] is None:
+    if not gex or gex["flip_dist_pct"] is None:
         gex_score = 0.0
     elif gex["flip_dist_pct"] >= 0:
         gex_score = float(np.clip(10 + gex["flip_dist_pct"] * 2, 0, 20))
     else:
         gex_score = float(np.clip(-10 + gex["flip_dist_pct"] * 2, -20, 0))
 
-    f8 = reg["wtd_funding_8h"]
-    if 0 <= f8 <= 0.01:
-        fund_score = 12.0
-    elif f8 > 0.015:
-        fund_score = -15.0
-    elif f8 > 0.01:
-        fund_score = -5.0
+    if reg:
+        f8 = reg["wtd_funding_8h"]
+        if 0 <= f8 <= 0.01:
+            fund_score = 12.0
+        elif f8 > 0.015:
+            fund_score = -15.0
+        elif f8 > 0.01:
+            fund_score = -5.0
+        else:
+            fund_score = 6.0
+        st_score = float(np.clip(reg["stable_meta"]["chg_30d"] * 5.0, -15, 15))
     else:
-        fund_score = 6.0
-
-    st_score = float(np.clip(reg["stable_meta"]["chg_30d"] * 5.0, -15, 15))
+        fund_score = 0.0
+        st_score = 0.0
 
     total_score = round(cb_score + cvd_score + gex_score + fund_score + st_score, 1)
     if total_score >= 35:
@@ -541,8 +569,10 @@ def _build_overview(include_okx: bool = True):
     return {
         "total_score": total_score,
         "verdict": verdict,
-        "updated_at": reg["updated_at"],
-        "spot": reg["avg_price"],
+        "is_partial": len(errors) > 0,
+        "errors": errors,
+        "updated_at": reg["updated_at"] if reg else datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
+        "spot": reg["avg_price"] if reg else (gex["spot"] if gex else None),
         "components": [
             {"name": "FX-Adj Coinbase Prem (25)", "score": round(cb_score, 1)},
             {"name": "Spot vs Perp CVD (25)", "score": round(cvd_score, 1)},
@@ -550,6 +580,69 @@ def _build_overview(include_okx: bool = True):
             {"name": "OI-Wtd Funding (15)", "score": round(fund_score, 1)},
             {"name": "Stablecoin 30D Flow (15)", "score": round(st_score, 1)},
         ],
+    }
+
+
+# ---------- 6. Verified L2 Order Book Depth & Real Forced Liquidations ----------
+def _build_depth() -> dict:
+    if get_liquidity_snapshot is None:
+        return {
+            "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "healthy_venues": 0,
+            "total_venues": 3,
+            "is_partial": True,
+            "aggregate_0_5pct": {"bid_usd": 0, "ask_usd": 0, "imbalance_pct": 0, "any_truncated": True},
+            "aggregate_1pct": {"bid_usd": 0, "ask_usd": 0, "imbalance_pct": 0, "any_truncated": True},
+            "aggregate_2pct": {"bid_usd": 0, "ask_usd": 0, "imbalance_pct": 0, "any_truncated": True},
+            "venues": {},
+            "errors": {"import": _DEPTH_IMPORT_ERR or "liquidity_depth.py not found"},
+        }
+    return get_liquidity_snapshot()
+
+
+def _build_liquidations(limit: int = 50) -> dict:
+    if not os.path.exists(LIQ_LOG_FILE):
+        return {
+            "log_exists": False,
+            "total_events": 0,
+            "long_usd_total": 0.0,
+            "short_usd_total": 0.0,
+            "long_usd_24h": 0.0,
+            "short_usd_24h": 0.0,
+            "recent": [],
+        }
+
+    df = pd.read_csv(LIQ_LOG_FILE)
+    if df.empty:
+        return {
+            "log_exists": True,
+            "total_events": 0,
+            "long_usd_total": 0.0,
+            "short_usd_total": 0.0,
+            "long_usd_24h": 0.0,
+            "short_usd_24h": 0.0,
+            "recent": [],
+        }
+
+    df["notional_usd"] = pd.to_numeric(df["notional_usd"], errors="coerce").fillna(0.0)
+    df["dt"] = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
+    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=24)
+    df24 = df[df["dt"] >= cutoff]
+
+    long_tot = float(df.loc[df["liquidated_position"] == "LONG", "notional_usd"].sum())
+    short_tot = float(df.loc[df["liquidated_position"] == "SHORT", "notional_usd"].sum())
+    long_24 = float(df24.loc[df24["liquidated_position"] == "LONG", "notional_usd"].sum())
+    short_24 = float(df24.loc[df24["liquidated_position"] == "SHORT", "notional_usd"].sum())
+
+    recent_df = df.sort_values("dt", ascending=False).head(limit).drop(columns=["dt"])
+    return {
+        "log_exists": True,
+        "total_events": int(len(df)),
+        "long_usd_total": round(long_tot, 2),
+        "short_usd_total": round(short_tot, 2),
+        "long_usd_24h": round(long_24, 2),
+        "short_usd_24h": round(short_24, 2),
+        "recent": recent_df.replace({np.nan: None}).to_dict(orient="records"),
     }
 
 
@@ -581,3 +674,13 @@ def api_volbasis():
 @app.get("/api/usflow")
 def api_usflow():
     return _get_cached("usflow", 120, _build_us_flow)
+
+
+@app.get("/api/depth")
+def api_depth():
+    return _get_cached("depth", 20, _build_depth)
+
+
+@app.get("/api/liquidations")
+def api_liquidations(limit: int = 50):
+    return _build_liquidations(limit=max(1, min(limit, 200)))
