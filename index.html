@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BTC Microstructure Desk</title>
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
   <style>
@@ -18,7 +19,7 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     body { background: var(--bg); color: var(--text); padding: 20px 26px; }
-    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
     .title { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
     .sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
     .controls { display: flex; gap: 12px; align-items: center; }
@@ -26,7 +27,8 @@
       background: var(--card); color: var(--text); border: 1px solid var(--border);
       border-radius: 8px; padding: 7px 14px; font-size: 13px; cursor: pointer;
     }
-    .btn:hover, .range-btn:hover { border-color: var(--blue); }
+    .btn:hover:not(:disabled), .range-btn:hover { border-color: var(--blue); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .range-btn {
       background: var(--bg); color: var(--muted); border: 1px solid var(--border);
       border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
@@ -40,6 +42,12 @@
     .tab.active { color: var(--text); border-color: var(--blue); }
     .panel { display: none; }
     .panel.active { display: block; }
+    .error-banner {
+      display: none; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fca5a5; border-radius: 10px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px;
+      line-height: 1.45;
+    }
+    .error-banner.show { display: block; }
     .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 14px; }
     .kpis-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
     .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
@@ -50,14 +58,23 @@
     .neg { color: var(--red); }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
     .chart-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
-    .chart-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .chart-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap; }
     .chart-title { font-size: 14px; font-weight: 600; color: #dbeafe; }
     .chart-box { width: 100%; height: 330px; }
     .chart-box.tall { height: 420px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; min-width: 600px; }
     th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid var(--border); }
     th:first-child, td:first-child { text-align: left; font-weight: 600; }
     th { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; }
+    @media (max-width: 1024px) {
+      .kpis, .kpis-5 { grid-template-columns: repeat(2, 1fr); }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      body { padding: 14px 12px; }
+      .kpis, .kpis-5 { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -67,7 +84,7 @@
       <div class="sub" id="updated-at">Connecting to live market feeds...</div>
     </div>
     <div class="controls">
-      <button class="btn" onclick="refreshAll()">Refresh</button>
+      <button class="btn" id="refresh-btn" onclick="refreshAll()">Refresh</button>
     </div>
   </div>
 
@@ -81,6 +98,7 @@
 
   <!-- TAB 0: OVERVIEW -->
   <div id="tab-overview" class="panel active">
+    <div id="err-overview" class="error-banner"></div>
     <div class="grid-2">
       <div class="chart-card">
         <div class="chart-title">Composite BTC Regime Score (-100 to +100)</div>
@@ -101,6 +119,7 @@
 
   <!-- TAB 1: MARKET REGIME & FLOWS -->
   <div id="tab-regime" class="panel">
+    <div id="err-regime" class="error-banner"></div>
     <div class="kpis" id="regime-kpis"></div>
     <div class="grid-2">
       <div class="chart-card"><div class="chart-title">Normalized OI Share by Venue (One-Sided BTC)</div><div id="chart-oi-pie" class="chart-box"></div></div>
@@ -120,13 +139,14 @@
     </div>
     <div class="chart-card">
       <div class="chart-title">Cross-Exchange Perpetual Futures Breakdown</div>
-      <div id="venue-table"></div>
+      <div id="venue-table" class="table-wrap"></div>
     </div>
   </div>
 
   <!-- TAB 2: OPTIONS & GAMMA FLIP -->
   <div id="tab-gex" class="panel">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+    <div id="err-gex" class="error-banner"></div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:10px; flex-wrap:wrap;">
       <div class="sub">Deribit Options  •  Black-76 (r=0)  •  Per-contract forward price  •  4h expiry floor</div>
       <select id="exp-select" onchange="loadGex(this.value)"><option value="ALL">ALL EXPIRIES</option></select>
     </div>
@@ -138,6 +158,7 @@
 
   <!-- TAB 3: VOL, SKEW & BASIS -->
   <div id="tab-volbasis" class="panel">
+    <div id="err-volbasis" class="error-banner"></div>
     <div class="kpis-5" id="vol-kpis"></div>
     <div class="grid-2">
       <div class="chart-card"><div class="chart-title">Interpolated ATM IV Term Structure vs. Realized Vol (%)</div><div id="chart-term" class="chart-box"></div></div>
@@ -148,6 +169,7 @@
 
   <!-- TAB 4: US FLOW & CVD -->
   <div id="tab-usflow" class="panel">
+    <div id="err-usflow" class="error-banner"></div>
     <div class="kpis" id="usflow-kpis"></div>
     <div class="chart-card"><div class="chart-title">Hourly Coinbase Premium: Kraken 1h FX-Adjusted vs. Raw (%)</div><div id="chart-prem" class="chart-box"></div></div>
     <div class="grid-2">
@@ -159,6 +181,8 @@
   <script>
     const charts = {};
     let stableRange = '30D';
+    let isRefreshing = false;
+
     const TT = {
       backgroundColor: '#151c2c',
       borderColor: '#334155',
@@ -168,14 +192,56 @@
       axisPointer: { type: 'line', lineStyle: { color: '#64748b', type: 'dashed', width: 1.2 } }
     };
 
-    function getChart(id) {
-      if (!charts[id]) charts[id] = echarts.init(document.getElementById(id));
-      return charts[id];
-    }
+    const isNum = v => typeof v === 'number' && Number.isFinite(v);
+    const fmtNum = (v, d = 2, prefix = '', suffix = '') => isNum(v) ? `${prefix}${v.toFixed(d)}${suffix}` : 'N/A';
+    const fmtSigned = (v, d = 2, prefix = '', suffix = '') => isNum(v) ? `${v > 0 ? '+' : ''}${prefix}${v.toFixed(d)}${suffix}` : 'N/A';
+    const fmtInt = (v, prefix = '', suffix = '') => isNum(v) ? `${prefix}${Math.round(v).toLocaleString()}${suffix}` : 'N/A';
+    const fmtPrice = v => isNum(v) ? `$${v.toLocaleString()}` : 'N/A';
 
     function fmtK(v) {
+      if (!isNum(v)) return '';
       if (Math.abs(v) >= 1000) return (v / 1000).toFixed(0) + 'k';
       return v.toFixed(0);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    function setTabError(tabKey, msg) {
+      const el = document.getElementById('err-' + tabKey);
+      if (!el) return;
+      if (msg) {
+        el.innerHTML = `<strong>Feed error:</strong> ${escapeHtml(msg)} — Click <b>Refresh</b> to retry.`;
+        el.classList.add('show');
+      } else {
+        el.textContent = '';
+        el.classList.remove('show');
+      }
+    }
+
+    async function fetchJson(url) {
+      const res = await fetch(url, { cache: 'no-store' });
+      const text = await res.text();
+      if (!res.ok) {
+        let detail = text.slice(0, 140);
+        try {
+          const parsed = JSON.parse(text);
+          detail = parsed.detail || parsed.error || detail;
+        } catch (_) {}
+        throw new Error(`HTTP ${res.status}: ${detail || 'Server error'}`);
+      }
+      try {
+        return JSON.parse(text);
+      } catch (_) {
+        throw new Error('Invalid JSON received from server.');
+      }
+    }
+
+    function getChart(id) {
+      const el = document.getElementById(id);
+      if (!charts[id]) charts[id] = echarts.init(el);
+      return charts[id];
     }
 
     window.addEventListener('resize', () => Object.values(charts).forEach(c => c.resize()));
@@ -185,7 +251,7 @@
       document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
       el.classList.add('active');
       document.getElementById('tab-' + name).classList.add('active');
-      setTimeout(() => Object.values(charts).forEach(c => c.resize()), 60);
+      setTimeout(() => Object.values(charts).forEach(c => c.resize()), 80);
     }
 
     function kpiHtml(label, val, delta = '', cls = '') {
@@ -200,230 +266,303 @@
     }
 
     async function loadOverview() {
-      const d = await (await fetch('/api/overview?include_okx=true')).json();
-      const sColor = d.total_score >= 35 ? '#10b981' : (d.total_score <= -35 ? '#ef4444' : '#f59e0b');
+      try {
+        const d = await fetchJson('/api/overview?include_okx=true');
+        setTabError('overview', null);
 
-      getChart('chart-gauge').setOption({
-        series: [{
-          type: 'gauge', min: -100, max: 100, startAngle: 200, endAngle: -20,
-          progress: { show: true, width: 16, itemStyle: { color: sColor } },
-          axisLine: { lineStyle: { width: 16, color: [[1, '#1e2636']] } },
-          pointer: { show: true, length: '60%', width: 4, itemStyle: { color: '#f8fafc' } },
-          axisTick: { show: false }, splitLine: { length: 10, lineStyle: { color: '#475569' } },
-          axisLabel: { color: '#94a3b8', distance: 22 },
-          detail: { valueAnimation: true, fontSize: 32, fontWeight: 700, color: sColor, offsetCenter: [0, '40%'], formatter: v => (v > 0 ? '+' : '') + v },
-          title: { offsetCenter: [0, '68%'], fontSize: 14, color: '#e2e8f0' },
-          data: [{ value: d.total_score, name: d.verdict }]
-        }]
-      });
+        const score = isNum(d.total_score) ? d.total_score : 0;
+        const comps = Array.isArray(d.components) ? d.components : [];
+        const sColor = score >= 35 ? '#10b981' : (score <= -35 ? '#ef4444' : '#f59e0b');
 
-      getChart('chart-score-bars').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>Contribution: <b>${p[0].value > 0 ? '+' : ''}${p[0].value} pts</b>` },
-        grid: { left: 175, right: 32, top: 20, bottom: 28 },
-        xAxis: { type: 'value', min: -25, max: 25, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        yAxis: { type: 'category', data: d.components.map(c => c.name), axisLabel: { color: '#e2e8f0', fontSize: 12 } },
-        series: [{
-          type: 'bar', barWidth: '55%',
-          data: d.components.map(c => ({ value: c.score, itemStyle: { color: c.score >= 0 ? '#10b981' : '#ef4444', borderRadius: 4 } }))
-        }]
-      });
+        getChart('chart-gauge').setOption({
+          series: [{
+            type: 'gauge', min: -100, max: 100, startAngle: 200, endAngle: -20,
+            progress: { show: true, width: 16, itemStyle: { color: sColor } },
+            axisLine: { lineStyle: { width: 16, color: [[1, '#1e2636']] } },
+            pointer: { show: true, length: '60%', width: 4, itemStyle: { color: '#f8fafc' } },
+            axisTick: { show: false }, splitLine: { length: 10, lineStyle: { color: '#475569' } },
+            axisLabel: { color: '#94a3b8', distance: 22 },
+            detail: { valueAnimation: true, fontSize: 32, fontWeight: 700, color: sColor, offsetCenter: [0, '40%'], formatter: v => (v > 0 ? '+' : '') + v },
+            title: { offsetCenter: [0, '68%'], fontSize: 14, color: '#e2e8f0' },
+            data: [{ value: score, name: d.verdict || 'Neutral' }]
+          }]
+        }, true);
+
+        getChart('chart-score-bars').setOption({
+          tooltip: {
+            ...TT, trigger: 'axis',
+            formatter: p => p && p[0] ? `<b>${p[0].name}</b><br/>Contribution: <b>${p[0].value > 0 ? '+' : ''}${p[0].value} pts</b>` : ''
+          },
+          grid: { left: 175, right: 32, top: 20, bottom: 28 },
+          xAxis: { type: 'value', min: -25, max: 25, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          yAxis: { type: 'category', data: comps.map(c => c.name), axisLabel: { color: '#e2e8f0', fontSize: 12 } },
+          series: [{
+            type: 'bar', barWidth: '55%',
+            data: comps.map(c => ({ value: c.score, itemStyle: { color: c.score >= 0 ? '#10b981' : '#ef4444', borderRadius: 4 } }))
+          }]
+        }, true);
+      } catch (e) {
+        setTabError('overview', e.message);
+      }
     }
 
     async function loadRegime() {
-      const d = await (await fetch(`/api/regime?include_okx=true&stable_range=${stableRange}`)).json();
-      document.getElementById('updated-at').innerText = `Updated: ${d.updated_at}  •  Institutional BTC Microstructure Desk`;
+      try {
+        const d = await fetchJson(`/api/regime?include_okx=true&stable_range=${encodeURIComponent(stableRange)}`);
+        setTabError('regime', null);
 
-      document.getElementById('regime-kpis').innerHTML =
-        kpiHtml('BTC Price (OI-Wtd Perp)', `$${d.avg_price.toLocaleString()}`) +
-        kpiHtml(`Combined OI (${d.venues.length} Venues)`, `${d.total_oi_btc.toLocaleString()} BTC`, `$${d.total_oi_usd_b.toFixed(2)}B notional`) +
-        kpiHtml('OI-Wtd Funding (8h)', `${d.wtd_funding_8h.toFixed(4)}%`, `${d.wtd_funding_apr >= 0 ? '+' : ''}${d.wtd_funding_apr.toFixed(1)}% APR | Spread ${d.spread_8h.toFixed(4)}%`, d.wtd_funding_8h >= 0 ? 'pos' : 'neg') +
-        kpiHtml('USD Stablecoin MCap', `$${d.stable_meta.mcap_b.toFixed(2)}B`, `${d.stable_meta.chg_7d > 0 ? '+' : ''}${d.stable_meta.chg_7d}% (7d) | ${d.stable_meta.chg_30d > 0 ? '+' : ''}${d.stable_meta.chg_30d}% (30d)`);
+        const venues = Array.isArray(d.venues) ? d.venues : [];
+        const stables = Array.isArray(d.stables_hist) ? d.stables_hist : [];
+        const sm = d.stable_meta || {};
 
-      getChart('chart-oi-pie').setOption({
-        tooltip: { ...TT, trigger: 'item', formatter: p => `<b>${p.name}</b><br/>${p.marker} OI: <b>${p.value.toLocaleString()} BTC</b> (${p.percent}%)` },
-        color: ['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6'],
-        series: [{ type: 'pie', radius: ['42%', '68%'], label: { color: '#e2e8f0', fontSize: 12.5, formatter: '{b}: {d}%' }, data: d.venues.map(v => ({ name: v.exchange, value: Math.round(v.oi_btc) })) }]
-      });
+        document.getElementById('updated-at').innerText = `Updated: ${d.updated_at || 'N/A'}  •  Institutional BTC Microstructure Desk`;
 
-      getChart('chart-funding').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>${p[0].marker} 8h Rate: <b>${p[0].value.toFixed(4)}%</b>` },
-        grid: { left: 56, right: 20, top: 24, bottom: 30 },
-        xAxis: { type: 'category', data: d.venues.map(v => v.exchange), axisLabel: { color: '#cbd5e1' } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [{
-          type: 'bar', barWidth: '48%',
-          data: d.venues.map(v => ({ value: v.funding_8h, itemStyle: { color: v.funding_8h >= 0 ? '#10b981' : '#ef4444', borderRadius: [6, 6, 0, 0] } })),
-          markLine: { silent: true, lineStyle: { color: '#eab308', type: 'dashed' }, data: [{ yAxis: d.wtd_funding_8h }] }
-        }]
-      });
+        document.getElementById('regime-kpis').innerHTML =
+          kpiHtml('BTC Price (OI-Wtd Perp)', fmtPrice(d.avg_price)) +
+          kpiHtml(`Combined OI (${venues.length} Venues)`, fmtInt(d.total_oi_btc, '', ' BTC'), `${fmtNum(d.total_oi_usd_b, 2, '$', 'B')} notional`) +
+          kpiHtml('OI-Wtd Funding (8h)', fmtNum(d.wtd_funding_8h, 4, '', '%'), `${fmtSigned(d.wtd_funding_apr, 1, '', '%')} APR | Spread ${fmtNum(d.spread_8h, 4, '', '%')}`, isNum(d.wtd_funding_8h) && d.wtd_funding_8h >= 0 ? 'pos' : 'neg') +
+          kpiHtml('USD Stablecoin MCap', fmtNum(sm.mcap_b, 2, '$', 'B'), `${fmtSigned(sm.chg_7d, 2, '', '%')} (7d) | ${fmtSigned(sm.chg_30d, 2, '', '%')} (30d)`);
 
-      getChart('chart-stables').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].axisValue}</b><br/>${p[0].marker} MCap: <b>$${p[0].value.toFixed(2)}B</b>` },
-        grid: { left: 60, right: 24, top: 20, bottom: 30 },
-        xAxis: { type: 'category', data: d.stables_hist.map(x => x.date), axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: '${value}B' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [{
-          type: 'line', smooth: true, showSymbol: false, lineStyle: { width: 2.4, color: '#3b82f6' },
-          areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(59,130,246,0.32)' }, { offset: 1, color: 'rgba(59,130,246,0.02)' }]) },
-          data: d.stables_hist.map(x => x.mcap_b)
-        }]
-      });
+        getChart('chart-oi-pie').setOption({
+          tooltip: { ...TT, trigger: 'item', formatter: p => p ? `<b>${p.name}</b><br/>${p.marker} OI: <b>${Number(p.value).toLocaleString()} BTC</b> (${p.percent}%)` : '' },
+          color: ['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6'],
+          series: [{ type: 'pie', radius: ['42%', '68%'], label: { color: '#e2e8f0', fontSize: 12.5, formatter: '{b}: {d}%' }, data: venues.map(v => ({ name: v.exchange, value: Math.round(v.oi_btc || 0) })) }]
+        }, true);
 
-      document.getElementById('venue-table').innerHTML = `<table><thead><tr><th>Venue</th><th>Price ($)</th><th>OI (BTC)</th><th>OI ($B)</th><th>OI Share</th><th>Funding 8h</th><th>APR</th></tr></thead><tbody>` +
-        d.venues.map(v => `<tr><td>${v.exchange}</td><td>$${v.price.toLocaleString()}</td><td>${Math.round(v.oi_btc).toLocaleString()}</td><td>$${v.oi_usd_b.toFixed(2)}B</td><td>${v.oi_share.toFixed(1)}%</td><td class="${v.funding_8h >= 0 ? 'pos' : 'neg'}">${v.funding_8h.toFixed(4)}%</td><td>${v.funding_apr >= 0 ? '+' : ''}${v.funding_apr.toFixed(1)}%</td></tr>`).join('') +
-        `</tbody></table>`;
+        getChart('chart-funding').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: p => p && p[0] ? `<b>${p[0].name}</b><br/>${p[0].marker} 8h Rate: <b>${fmtNum(p[0].value, 4, '', '%')}</b>` : '' },
+          grid: { left: 56, right: 20, top: 24, bottom: 30 },
+          xAxis: { type: 'category', data: venues.map(v => v.exchange), axisLabel: { color: '#cbd5e1' } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{
+            type: 'bar', barWidth: '48%',
+            data: venues.map(v => ({ value: v.funding_8h, itemStyle: { color: v.funding_8h >= 0 ? '#10b981' : '#ef4444', borderRadius: [6, 6, 0, 0] } })),
+            markLine: isNum(d.wtd_funding_8h) ? { silent: true, lineStyle: { color: '#eab308', type: 'dashed' }, data: [{ yAxis: d.wtd_funding_8h }] } : undefined
+          }]
+        }, true);
+
+        getChart('chart-stables').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: p => p && p[0] ? `<b>${p[0].axisValue}</b><br/>${p[0].marker} MCap: <b>${fmtNum(p[0].value, 2, '$', 'B')}</b>` : '' },
+          grid: { left: 60, right: 24, top: 20, bottom: 30 },
+          xAxis: { type: 'category', data: stables.map(x => x.date), axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: '${value}B' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{
+            type: 'line', smooth: true, showSymbol: false, lineStyle: { width: 2.4, color: '#3b82f6' },
+            areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(59,130,246,0.32)' }, { offset: 1, color: 'rgba(59,130,246,0.02)' }]) },
+            data: stables.map(x => x.mcap_b)
+          }]
+        }, true);
+
+        document.getElementById('venue-table').innerHTML = `<table><thead><tr><th>Venue</th><th>Price ($)</th><th>OI (BTC)</th><th>OI ($B)</th><th>OI Share</th><th>Funding 8h</th><th>APR</th></tr></thead><tbody>` +
+          venues.map(v => `<tr><td>${escapeHtml(v.exchange)}</td><td>${fmtPrice(v.price)}</td><td>${fmtInt(v.oi_btc)}</td><td>${fmtNum(v.oi_usd_b, 2, '$', 'B')}</td><td>${fmtNum(v.oi_share, 1, '', '%')}</td><td class="${v.funding_8h >= 0 ? 'pos' : 'neg'}">${fmtNum(v.funding_8h, 4, '', '%')}</td><td>${fmtSigned(v.funding_apr, 1, '', '%')}</td></tr>`).join('') +
+          `</tbody></table>`;
+      } catch (e) {
+        setTabError('regime', e.message);
+      }
     }
 
     async function loadGex(expiry = 'ALL') {
-      const d = await (await fetch(`/api/gex?expiry=${expiry}`)).json();
-      const sel = document.getElementById('exp-select');
-      if (sel.options.length === 1) {
-        d.expiries.forEach(e => { const o = document.createElement('option'); o.value = e; o.text = e; sel.appendChild(o); });
+      try {
+        const d = await fetchJson(`/api/gex?expiry=${encodeURIComponent(expiry)}`);
+        setTabError('gex', null);
+
+        const sel = document.getElementById('exp-select');
+        if (sel.options.length === 1 && Array.isArray(d.expiries)) {
+          d.expiries.forEach(e => { const o = document.createElement('option'); o.value = e; o.text = e; sel.appendChild(o); });
+        }
+
+        document.getElementById('gex-kpis-1').innerHTML =
+          kpiHtml('Deribit Forward Ref', fmtPrice(d.spot)) +
+          kpiHtml('Gamma Flip (Black-76)', isNum(d.gamma_flip) ? fmtPrice(d.gamma_flip) : 'Out of ±30%', isNum(d.flip_dist_pct) ? `${fmtSigned(d.flip_dist_pct, 2, '', '%')} vs flip` : '') +
+          kpiHtml('Max Pain Strike', fmtPrice(d.max_pain)) +
+          kpiHtml('Net GEX ($M / 1%)', fmtSigned(d.net_gex, 2, '', 'M'), isNum(d.net_gex) ? (d.net_gex >= 0 ? 'Positive Gamma' : 'Negative Gamma') : '', isNum(d.net_gex) && d.net_gex >= 0 ? 'pos' : 'neg');
+
+        document.getElementById('gex-kpis-2').innerHTML =
+          kpiHtml('P1 (Top +GEX Peak)', fmtPrice(d.p1), '', 'pos') +
+          kpiHtml('N1 (Top -GEX Peak)', fmtPrice(d.n1), '', 'neg') +
+          kpiHtml('Net Vanna ($M / +1% IV)', fmtSigned(d.net_vex, 2, '', 'M')) +
+          kpiHtml('Net Charm ($M / day)', fmtSigned(d.net_cex, 2, '', 'M'));
+
+        const strikes = Array.isArray(d.strikes) ? d.strikes : [];
+        const gexVals = Array.isArray(d.gex_vals) ? d.gex_vals : [];
+        const mLines = [];
+        if (strikes.length > 0) {
+          const nearest = target => strikes.reduce((prev, curr) => Math.abs(curr - target) < Math.abs(prev - target) ? curr : prev);
+          if (isNum(d.spot)) {
+            mLines.push({ xAxis: String(nearest(d.spot)), name: 'Spot', lineStyle: { color: '#ffffff', width: 1.5, type: 'solid' }, label: { formatter: `Spot $${(d.spot / 1000).toFixed(1)}k`, color: '#fff' } });
+          }
+          if (isNum(d.gamma_flip)) {
+            mLines.push({ xAxis: String(nearest(d.gamma_flip)), name: 'Flip', lineStyle: { color: '#eab308', width: 1.5, type: 'dashed' }, label: { formatter: `Flip $${(d.gamma_flip / 1000).toFixed(1)}k`, color: '#eab308' } });
+          }
+        }
+
+        getChart('chart-gex').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: p => p && p[0] ? `<b>Strike: $${Number(p[0].axisValue).toLocaleString()}</b><br/>${p[0].marker} Net GEX: <b>${fmtSigned(p[0].value, 2, '$', 'M / 1%')}</b>` : '' },
+          grid: { left: 60, right: 24, top: 36, bottom: 34 },
+          xAxis: { type: 'category', data: strikes.map(String), axisLabel: { color: '#94a3b8', formatter: v => '$' + (Number(v) / 1000).toFixed(0) + 'k' } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '${value}M' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{
+            type: 'bar',
+            data: gexVals.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#10b981' : '#ef4444', borderRadius: v >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3] } })),
+            markLine: mLines.length ? { symbol: 'none', data: mLines } : undefined
+          }]
+        }, true);
+
+        const h = Array.isArray(d.history) ? d.history : [];
+        getChart('chart-gex-hist').setOption({
+          tooltip: { ...TT, trigger: 'axis' },
+          legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+          grid: { left: 64, right: 24, top: 32, bottom: 34 },
+          xAxis: { type: 'category', data: h.map(r => (r.timestamp_utc || '').replace(' UTC', '')), axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: v => '$' + (v / 1000).toFixed(1) + 'k' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [
+            { name: 'Spot', type: 'line', showSymbol: true, lineStyle: { color: '#3b82f6', width: 2 }, data: h.map(r => r.spot) },
+            { name: 'Gamma Flip', type: 'line', showSymbol: true, lineStyle: { color: '#eab308', width: 2, type: 'dashed' }, data: h.map(r => r.gamma_flip) }
+          ]
+        }, true);
+      } catch (e) {
+        setTabError('gex', e.message);
       }
-
-      document.getElementById('gex-kpis-1').innerHTML =
-        kpiHtml('Deribit Forward Ref', `$${d.spot.toLocaleString()}`) +
-        kpiHtml('Gamma Flip (Black-76)', d.gamma_flip ? `$${d.gamma_flip.toLocaleString()}` : 'Out of ±30%', d.flip_dist_pct !== null ? `${d.flip_dist_pct > 0 ? '+' : ''}${d.flip_dist_pct}% vs flip` : '') +
-        kpiHtml('Max Pain Strike', `$${d.max_pain.toLocaleString()}`) +
-        kpiHtml('Net GEX ($M / 1%)', `${d.net_gex > 0 ? '+' : ''}${d.net_gex.toFixed(2)}M`, d.net_gex >= 0 ? 'Positive Gamma' : 'Negative Gamma', d.net_gex >= 0 ? 'pos' : 'neg');
-
-      document.getElementById('gex-kpis-2').innerHTML =
-        kpiHtml('P1 (Top +GEX Peak)', `$${d.p1.toLocaleString()}`, '', 'pos') +
-        kpiHtml('N1 (Top -GEX Peak)', `$${d.n1.toLocaleString()}`, '', 'neg') +
-        kpiHtml('Net Vanna ($M / +1% IV)', `${d.net_vex > 0 ? '+' : ''}${d.net_vex.toFixed(2)}M`) +
-        kpiHtml('Net Charm ($M / day)', `${d.net_cex > 0 ? '+' : ''}${d.net_cex.toFixed(2)}M`);
-
-      const nearest = target => d.strikes.reduce((prev, curr) => Math.abs(curr - target) < Math.abs(prev - target) ? curr : prev);
-      const mLines = [{ xAxis: String(nearest(d.spot)), name: 'Spot', lineStyle: { color: '#ffffff', width: 1.5, type: 'solid' }, label: { formatter: `Spot $${(d.spot/1000).toFixed(1)}k`, color: '#fff' } }];
-      if (d.gamma_flip) mLines.push({ xAxis: String(nearest(d.gamma_flip)), name: 'Flip', lineStyle: { color: '#eab308', width: 1.5, type: 'dashed' }, label: { formatter: `Flip $${(d.gamma_flip/1000).toFixed(1)}k`, color: '#eab308' } });
-
-      getChart('chart-gex').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>Strike: $${Number(p[0].axisValue).toLocaleString()}</b><br/>${p[0].marker} Net GEX: <b>${p[0].value > 0 ? '+' : ''}$${p[0].value.toFixed(2)}M / 1%</b>` },
-        grid: { left: 60, right: 24, top: 36, bottom: 34 },
-        xAxis: { type: 'category', data: d.strikes.map(String), axisLabel: { color: '#94a3b8', formatter: v => '$' + (Number(v) / 1000).toFixed(0) + 'k' } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '${value}M' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [{
-          type: 'bar',
-          data: d.gex_vals.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#10b981' : '#ef4444', borderRadius: v >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3] } })),
-          markLine: { symbol: 'none', data: mLines }
-        }]
-      });
-
-      const h = d.history || [];
-      getChart('chart-gex-hist').setOption({
-        tooltip: { ...TT, trigger: 'axis' },
-        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
-        grid: { left: 64, right: 24, top: 32, bottom: 34 },
-        xAxis: { type: 'category', data: h.map(r => r.timestamp_utc.replace(' UTC', '')), axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: v => '$' + (v / 1000).toFixed(1) + 'k' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [
-          { name: 'Spot', type: 'line', showSymbol: true, lineStyle: { color: '#3b82f6', width: 2 }, data: h.map(r => r.spot) },
-          { name: 'Gamma Flip', type: 'line', showSymbol: true, lineStyle: { color: '#eab308', width: 2, type: 'dashed' }, data: h.map(r => r.gamma_flip) }
-        ]
-      });
     }
 
     async function loadVolBasis() {
-      const d = await (await fetch('/api/volbasis')).json();
-      document.getElementById('vol-kpis').innerHTML =
-        kpiHtml('Front ATM IV', d.front_iv !== null ? `${d.front_iv.toFixed(2)}%` : 'N/A', 'k = ln(K/F) = 0') +
-        kpiHtml('Realized Vol (HV)', d.rv_latest !== null ? `${d.rv_latest.toFixed(2)}%` : 'N/A', 'Deribit HV') +
-        kpiHtml('VRP (IV − RV)', d.vrp !== null ? `${d.vrp > 0 ? '+' : ''}${d.vrp.toFixed(2)}%` : 'N/A', d.vrp > 0 ? 'Options rich' : 'Options cheap') +
-        kpiHtml('25D Skew (RR)', d.front_skew !== null ? `${d.front_skew > 0 ? '+' : ''}${d.front_skew.toFixed(2)}%` : 'N/A', d.front_skew < 0 ? 'Put bid' : 'Call bid', d.front_skew >= 0 ? 'pos' : 'neg') +
-        kpiHtml('25D Butterfly', d.front_bf !== null ? `${d.front_bf > 0 ? '+' : ''}${d.front_bf.toFixed(2)}%` : 'N/A', 'Tail convexity');
+      try {
+        const d = await fetchJson('/api/volbasis');
+        setTabError('volbasis', null);
 
-      getChart('chart-term').setOption({
-        tooltip: { ...TT, trigger: 'axis' },
-        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
-        grid: { left: 54, right: 20, top: 32, bottom: 32 },
-        xAxis: { type: 'category', data: d.term.map(x => x.expiry), axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [{
-          name: 'ATM IV (Interp)', type: 'line', smooth: true, lineStyle: { width: 2.5, color: '#8b5cf6' }, data: d.term.map(x => x.atm_iv),
-          markLine: d.rv_latest ? { silent: true, lineStyle: { color: '#f59e0b', type: 'dashed' }, data: [{ yAxis: d.rv_latest, name: 'RV' }], label: { formatter: `RV ${d.rv_latest}%`, color: '#f59e0b' } } : undefined
-        }]
-      });
+        const term = Array.isArray(d.term) ? d.term : [];
+        const basis = Array.isArray(d.basis) ? d.basis : [];
 
-      getChart('chart-skew').setOption({
-        tooltip: {
-          ...TT, trigger: 'axis',
-          formatter: ps => `<b>${ps[0].name}</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${p.value !== null ? (p.value > 0 ? '+' : '') + p.value + '%' : 'N/A'}</b>`).join('<br/>')
-        },
-        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
-        grid: { left: 54, right: 20, top: 32, bottom: 32 },
-        xAxis: { type: 'category', data: d.term.map(x => x.expiry), axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [
-          {
-            name: '25D Skew (RR)', type: 'bar', barWidth: '48%',
-            data: d.term.map(x => ({ value: x.skew_25d, itemStyle: { color: (x.skew_25d ?? 0) >= 0 ? '#10b981' : '#ef4444', borderRadius: 4 } }))
+        document.getElementById('vol-kpis').innerHTML =
+          kpiHtml('Front ATM IV', fmtNum(d.front_iv, 2, '', '%'), 'k = ln(K/F) = 0') +
+          kpiHtml('Realized Vol (HV)', fmtNum(d.rv_latest, 2, '', '%'), 'Deribit HV') +
+          kpiHtml('VRP (IV − RV)', fmtSigned(d.vrp, 2, '', '%'), isNum(d.vrp) ? (d.vrp > 0 ? 'Options rich' : 'Options cheap') : 'N/A') +
+          kpiHtml('25D Skew (RR)', fmtSigned(d.front_skew, 2, '', '%'), isNum(d.front_skew) ? (d.front_skew < 0 ? 'Put bid' : 'Call bid') : 'N/A', isNum(d.front_skew) && d.front_skew >= 0 ? 'pos' : 'neg') +
+          kpiHtml('25D Butterfly', fmtSigned(d.front_bf, 2, '', '%'), 'Tail convexity');
+
+        getChart('chart-term').setOption({
+          tooltip: { ...TT, trigger: 'axis' },
+          legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+          grid: { left: 54, right: 20, top: 32, bottom: 32 },
+          xAxis: { type: 'category', data: term.map(x => x.expiry), axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', scale: true, axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{
+            name: 'ATM IV (Interp)', type: 'line', smooth: true, lineStyle: { width: 2.5, color: '#8b5cf6' }, data: term.map(x => x.atm_iv),
+            markLine: isNum(d.rv_latest) ? { silent: true, lineStyle: { color: '#f59e0b', type: 'dashed' }, data: [{ yAxis: d.rv_latest, name: 'RV' }], label: { formatter: `RV ${d.rv_latest}%`, color: '#f59e0b' } } : undefined
+          }]
+        }, true);
+
+        getChart('chart-skew').setOption({
+          tooltip: {
+            ...TT, trigger: 'axis',
+            formatter: ps => ps && ps[0] ? `<b>${ps[0].name}</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${fmtSigned(p.value, 2, '', '%')}</b>`).join('<br/>') : ''
           },
-          {
-            name: '25D Butterfly', type: 'line', smooth: true, lineStyle: { width: 2.2, color: '#3b82f6' }, data: d.term.map(x => x.bf_25d)
-          }
-        ]
-      });
+          legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+          grid: { left: 54, right: 20, top: 32, bottom: 32 },
+          xAxis: { type: 'category', data: term.map(x => x.expiry), axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [
+            {
+              name: '25D Skew (RR)', type: 'bar', barWidth: '48%',
+              data: term.map(x => ({ value: x.skew_25d, itemStyle: { color: (x.skew_25d ?? 0) >= 0 ? '#10b981' : '#ef4444', borderRadius: 4 } }))
+            },
+            {
+              name: '25D Butterfly', type: 'line', smooth: true, lineStyle: { width: 2.2, color: '#3b82f6' }, data: term.map(x => x.bf_25d)
+            }
+          ]
+        }, true);
 
-      getChart('chart-basis').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>Ann. Basis: <b>${p[0].value > 0 ? '+' : ''}${p[0].value}%</b>` },
-        grid: { left: 54, right: 20, top: 24, bottom: 32 },
-        xAxis: { type: 'category', data: d.basis.map(x => x.contract), axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [{
-          type: 'bar', barWidth: '48%',
-          data: d.basis.map(x => ({ value: x.ann_basis_pct, itemStyle: { color: x.ann_basis_pct >= 0 ? '#3b82f6' : '#ef4444', borderRadius: [5, 5, 0, 0] } }))
-        }]
-      });
+        getChart('chart-basis').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: p => p && p[0] ? `<b>${p[0].name}</b><br/>Ann. Basis: <b>${fmtSigned(p[0].value, 2, '', '%')}</b>` : '' },
+          grid: { left: 54, right: 20, top: 24, bottom: 32 },
+          xAxis: { type: 'category', data: basis.map(x => x.contract), axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{
+            type: 'bar', barWidth: '48%',
+            data: basis.map(x => ({ value: x.ann_basis_pct, itemStyle: { color: x.ann_basis_pct >= 0 ? '#3b82f6' : '#ef4444', borderRadius: [5, 5, 0, 0] } }))
+          }]
+        }, true);
+      } catch (e) {
+        setTabError('volbasis', e.message);
+      }
     }
 
     async function loadUsFlow() {
-      const d = await (await fetch('/api/usflow')).json();
-      document.getElementById('usflow-kpis').innerHTML =
-        kpiHtml('FX-Adj Coinbase Prem', `${d.latest_fx > 0 ? '+' : ''}${d.latest_fx.toFixed(4)}%`, `Raw: ${d.latest_raw.toFixed(4)}% | USDT: ${d.usdt_usd}`, d.latest_fx >= 0 ? 'pos' : 'neg') +
-        kpiHtml('Z-Score (240h)', `${d.z_score > 0 ? '+' : ''}${d.z_score.toFixed(2)}`, `${d.pct_rank.toFixed(1)}th percentile`) +
-        kpiHtml('Kraken BTC-USD Prem', `${d.kraken_prem > 0 ? '+' : ''}${d.kraken_prem.toFixed(4)}%`, `Kraken $${d.kraken_btc.toLocaleString()}`, d.kraken_prem >= 0 ? 'pos' : 'neg') +
-        kpiHtml(`${d.streak_dir} Streak`, `${d.streak_hrs} hrs`, `US ${d.us_avg > 0 ? '+' : ''}${d.us_avg.toFixed(3)}% | Asia/EU ${d.non_us_avg > 0 ? '+' : ''}${d.non_us_avg.toFixed(3)}%`);
+      try {
+        const d = await fetchJson('/api/usflow');
+        setTabError('usflow', null);
 
-      getChart('chart-prem').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: ps => `<b>${ps[0].axisValue} UTC</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${p.value > 0 ? '+' : ''}${p.value.toFixed(4)}%</b>`).join('<br/>') },
-        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
-        grid: { left: 60, right: 24, top: 32, bottom: 32 },
-        xAxis: { type: 'category', data: d.dates, axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [
-          { name: 'FX-Adj Prem', type: 'bar', data: d.fx_prem.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#10b981' : '#ef4444' } })) },
-          { name: 'Raw Prem', type: 'line', showSymbol: false, lineStyle: { color: 'rgba(226,232,240,0.65)', width: 1.4 }, data: d.raw_prem }
-        ]
-      });
+        const dates = Array.isArray(d.dates) ? d.dates : [];
+        const fxPrem = Array.isArray(d.fx_prem) ? d.fx_prem : [];
+        const rawPrem = Array.isArray(d.raw_prem) ? d.raw_prem : [];
+        const spotCvd = Array.isArray(d.spot_cvd) ? d.spot_cvd : [];
+        const perpCvd = Array.isArray(d.perp_cvd) ? d.perp_cvd : [];
+        const histBins = Array.isArray(d.hist_bins) ? d.hist_bins : [];
+        const histCounts = Array.isArray(d.hist_counts) ? d.hist_counts : [];
 
-      getChart('chart-cvd').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: ps => `<b>${ps[0].axisValue} UTC</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${p.value.toLocaleString()} BTC</b>`).join('<br/>') },
-        legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
-        grid: { left: 56, right: 20, top: 32, bottom: 32 },
-        xAxis: { type: 'category', data: d.dates, axisLabel: { color: '#94a3b8' } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: fmtK }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [
-          { name: 'Spot CVD', type: 'line', showSymbol: false, lineStyle: { color: '#10b981', width: 2.3 }, data: d.spot_cvd },
-          { name: 'Perp CVD', type: 'line', showSymbol: false, lineStyle: { color: '#f59e0b', width: 2.3 }, data: d.perp_cvd }
-        ]
-      });
+        document.getElementById('usflow-kpis').innerHTML =
+          kpiHtml('FX-Adj Coinbase Prem', fmtSigned(d.latest_fx, 4, '', '%'), `Raw: ${fmtNum(d.latest_raw, 4, '', '%')} | USDT: ${d.usdt_usd ?? 'N/A'}`, isNum(d.latest_fx) && d.latest_fx >= 0 ? 'pos' : 'neg') +
+          kpiHtml('Z-Score (240h)', fmtSigned(d.z_score, 2), `${fmtNum(d.pct_rank, 1)}th percentile`) +
+          kpiHtml('Kraken BTC-USD Prem', fmtSigned(d.kraken_prem, 4, '', '%'), `Kraken ${fmtPrice(d.kraken_btc)}`, isNum(d.kraken_prem) && d.kraken_prem >= 0 ? 'pos' : 'neg') +
+          kpiHtml(`${d.streak_dir || 'Flat'} Streak`, `${d.streak_hrs ?? 0} hrs`, `US ${fmtSigned(d.us_avg, 3, '', '%')} | Asia/EU ${fmtSigned(d.non_us_avg, 3, '', '%')}`);
 
-      getChart('chart-hist').setOption({
-        tooltip: { ...TT, trigger: 'axis', formatter: p => `<b>${p[0].name}</b><br/>Hours: <b>${p[0].value}</b>` },
-        grid: { left: 48, right: 18, top: 24, bottom: 48 },
-        xAxis: { type: 'category', data: d.hist_bins, axisLabel: { color: '#94a3b8', rotate: 45, fontSize: 10.5 } },
-        yAxis: { type: 'value', axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e2636' } } },
-        series: [{ type: 'bar', data: d.hist_counts, itemStyle: { color: '#3b82f6', borderRadius: [3, 3, 0, 0] } }]
-      });
+        getChart('chart-prem').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: ps => ps && ps[0] ? `<b>${ps[0].axisValue} UTC</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${fmtSigned(p.value, 4, '', '%')}</b>`).join('<br/>') : '' },
+          legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+          grid: { left: 60, right: 24, top: 32, bottom: 32 },
+          xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [
+            { name: 'FX-Adj Prem', type: 'bar', data: fxPrem.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#10b981' : '#ef4444' } })) },
+            { name: 'Raw Prem', type: 'line', showSymbol: false, lineStyle: { color: 'rgba(226,232,240,0.65)', width: 1.4 }, data: rawPrem }
+          ]
+        }, true);
+
+        getChart('chart-cvd').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: ps => ps && ps[0] ? `<b>${ps[0].axisValue} UTC</b><br/>` + ps.map(p => `${p.marker} ${p.seriesName}: <b>${isNum(p.value) ? p.value.toLocaleString() : 'N/A'} BTC</b>`).join('<br/>') : '' },
+          legend: { textStyle: { color: '#cbd5e1' }, top: 0 },
+          grid: { left: 56, right: 20, top: 32, bottom: 32 },
+          xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8' } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8', formatter: fmtK }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [
+            { name: 'Spot CVD', type: 'line', showSymbol: false, lineStyle: { color: '#10b981', width: 2.3 }, data: spotCvd },
+            { name: 'Perp CVD', type: 'line', showSymbol: false, lineStyle: { color: '#f59e0b', width: 2.3 }, data: perpCvd }
+          ]
+        }, true);
+
+        getChart('chart-hist').setOption({
+          tooltip: { ...TT, trigger: 'axis', formatter: p => p && p[0] ? `<b>${p[0].name}</b><br/>Hours: <b>${p[0].value}</b>` : '' },
+          grid: { left: 48, right: 18, top: 24, bottom: 48 },
+          xAxis: { type: 'category', data: histBins, axisLabel: { color: '#94a3b8', rotate: 45, fontSize: 10.5 } },
+          yAxis: { type: 'value', axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#1e2636' } } },
+          series: [{ type: 'bar', data: histCounts, itemStyle: { color: '#3b82f6', borderRadius: [3, 3, 0, 0] } }]
+        }, true);
+      } catch (e) {
+        setTabError('usflow', e.message);
+      }
     }
 
-    function refreshAll() {
-      loadOverview();
-      loadRegime();
-      loadGex(document.getElementById('exp-select').value);
-      loadVolBasis();
-      loadUsFlow();
+    async function refreshAll() {
+      if (isRefreshing) return;
+      isRefreshing = true;
+      const btn = document.getElementById('refresh-btn');
+      btn.disabled = true;
+      btn.innerText = 'Refreshing...';
+      try {
+        await Promise.allSettled([
+          loadOverview(),
+          loadRegime(),
+          loadGex(document.getElementById('exp-select').value),
+          loadVolBasis(),
+          loadUsFlow()
+        ]);
+      } finally {
+        btn.disabled = false;
+        btn.innerText = 'Refresh';
+        isRefreshing = false;
+      }
     }
+
     refreshAll();
     setInterval(() => { loadOverview(); loadRegime(); }, 60000);
   </script>
